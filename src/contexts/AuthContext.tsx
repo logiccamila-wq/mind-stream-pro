@@ -6,8 +6,8 @@ interface User {
   email: string;
   name?: string;
   role?: 'user' | 'admin';
-  app_metadata?: any;
-  user_metadata?: any;
+  app_metadata?: Record<string, unknown>;
+  user_metadata?: Record<string, unknown>;
 }
 
 interface AuthState {
@@ -72,15 +72,14 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, dispatch] = useReducer(authReducer, initialState);
 
-  // Use relative URL so it works with proxy in dev and same domain in prod (Vercel)
-  // Or use env var if set
   const api = axios.create({
     baseURL: import.meta.env.VITE_API_URL || '/api',
   });
 
   // Add token to requests
   api.interceptors.request.use((config) => {
-    const token = localStorage.getItem('token');
+    // Get token from state or localStorage
+    const token = state.token || localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -93,8 +92,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (error) => {
       if (error.response?.status === 401) {
         // Only logout if it's strictly an auth error (token invalid), not just bad credentials
-        if (error.config.url !== '/auth/login') {
-            logout();
+        const isLoginEndpoint = error.config.url?.includes('/auth/login');
+        if (!isLoginEndpoint) {
+          logout();
         }
       }
       return Promise.reject(error);
@@ -109,13 +109,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      // Validate token by fetching profile
-      const response = await api.get('/users/profile');
-      // Backend returns { user, stats }, so we extract user
-      dispatch({ type: 'SET_USER', payload: response.data.user || response.data });
+      // In a real app with backend, we would verify token here
+      // For now, we trust if we have a token and maybe decode it or fetch profile
+      // Let's try to fetch user profile
+      const { data } = await api.get('/users/profile');
+
+      // Backend returns { success: true, data: { user: ..., stats: ... } } or just data depending on response helper
+      const userData = data.data?.user || data.user || data;
+
+      if (userData) {
+        dispatch({
+          type: 'LOGIN_SUCCESS',
+          payload: {
+            user: userData,
+            token: token
+          }
+        });
+      } else {
+        throw new Error('User not found');
+      }
     } catch (error) {
       console.error('Auth check failed:', error);
       logout();
+    } finally {
+      dispatch({ type: 'SET_LOADING', payload: false });
     }
   };
 
@@ -124,47 +141,61 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = async (email: string, password: string) => {
+    dispatch({ type: 'LOGIN_START' });
     try {
-      dispatch({ type: 'LOGIN_START' });
-      const response = await api.post('/auth/login', { email, password });
-      const { user, token } = response.data;
-      
+      const { data } = await api.post('/auth/login', { email, password });
+
+      // Adaptation for new standard response format { success: true, data: { ... } }
+      const responseData = data.data || data;
+      const user = responseData.user;
+      const token = responseData.token;
+
       localStorage.setItem('token', token);
-      dispatch({ type: 'LOGIN_SUCCESS', payload: { user, token } });
-    } catch (error) {
+
+      dispatch({
+        type: 'LOGIN_SUCCESS',
+        payload: { user, token },
+      });
+    } catch (error: any) {
       dispatch({ type: 'LOGIN_FAILURE' });
-      throw error;
+      const message = error.response?.data?.error || 'Login failed';
+      throw new Error(message);
     }
   };
 
   const register = async (email: string, password: string, name: string) => {
+    dispatch({ type: 'LOGIN_START' });
     try {
-      dispatch({ type: 'LOGIN_START' });
-      const response = await api.post('/auth/register', { email, password, name });
-      // Depending on if register auto-logs in
-      // For now, let's assume it doesn't return a token immediately unless we want it to
-      // If the backend returns a session, we can log them in. 
-      // Our backend implementation returns { user, session }.
-      
-      if (response.data.session) {
-          const token = response.data.session.access_token;
-          const user = response.data.user;
-          localStorage.setItem('token', token);
-          dispatch({ type: 'LOGIN_SUCCESS', payload: { user, token } });
+      const { data } = await api.post('/auth/register', { email, password, name });
+
+      const responseData = data.data || data;
+      const user = responseData.user;
+      // Note: Register usually returns session/token, but if email confirm is needed it might differ
+      // This assumes auto-login after register, or just success message
+
+      if (responseData.session) {
+        const token = responseData.session.access_token;
+        localStorage.setItem('token', token);
+        dispatch({
+          type: 'LOGIN_SUCCESS',
+          payload: { user, token },
+        });
       } else {
-          dispatch({ type: 'SET_LOADING', payload: false });
+        // If no session returned (e.g. email verification required), stop loading
+        dispatch({ type: 'SET_LOADING', payload: false });
       }
-    } catch (error) {
-      dispatch({ type: 'LOGIN_FAILURE' });
-      throw error;
+
+    } catch (error: any) {
+      dispatch({ type: 'SET_LOADING', payload: false });
+      const message = error.response?.data?.error || 'Registration failed';
+      throw new Error(message);
     }
   };
 
   const logout = async () => {
     try {
-      await api.post('/auth/logout');
-    } catch (e) {
-      // Ignore logout errors
+      // Optional: call logout endpoint
+      await api.post('/auth/logout').catch(() => { });
     } finally {
       localStorage.removeItem('token');
       dispatch({ type: 'LOGOUT' });

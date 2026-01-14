@@ -102,21 +102,15 @@ router.get('/:id', async (req: AuthRequest, res) => {
 
     if (error) throw error;
 
-    // Check access logic here if needed (e.g. public or owner)
-    // Assuming supabase RLS or logic should handle it, but enforcing consistent format
+    // Check access logic
+    if (data.user_id !== userId && !data.is_public) {
+      return sendError(res, 'Access denied', 403);
+    }
+
     return sendSuccess(res, data);
   } catch (error: any) {
-    return sendError(res, error.message, 500, error);
+    return sendError(res, 'Record not found', 404, error);
   }
-});
-if (data.user_id !== userId && !data.is_public) {
-  return res.status(403).json({ error: 'Access denied' });
-}
-
-res.json(data);
-  } catch (error: any) {
-  res.status(404).json({ error: 'Record not found' });
-}
 });
 
 // Update record

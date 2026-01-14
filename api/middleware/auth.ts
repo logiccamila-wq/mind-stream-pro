@@ -78,4 +78,3 @@ export const requireRole = (allowedRoles: string[]) => {
 };
 
 export const requireAdmin = requireRole(['admin']);
-};
